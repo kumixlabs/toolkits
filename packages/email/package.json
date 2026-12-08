@@ -60,7 +60,7 @@
     "react": "^19.3.1",
     "react-email": "^6.11.19",
     "resend": "^6.42.0",
-    "tsdown": "0.23.8",
+    "tsdown": "0.23.9",
     "typescript": "catalog:"
   },
   "peerDependencies": {

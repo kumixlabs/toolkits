@@ -31,6 +31,43 @@ import type {
 } from "../types";
 import { loadPresigner, loadS3Sdk } from "./s3-sdk";
 
+/** S3 `DeleteObjectsCommand` accepts at most 1000 keys per request */
+const S3_DELETE_MAX_KEYS = 1000;
+
+/**
+ * Delete keys in chunks of 1000 (S3's hard per-request limit) and collect the
+ * per-key outcome. `Quiet` stays off so every key is reported in either
+ * `Deleted` or `Errors` — in quiet mode S3 omits the successful ones entirely.
+ * @internal
+ */
+export async function deleteObjectsBatched(
+  client: S3Client,
+  bucket: string,
+  keys: string[],
+): Promise<{ deleted: string[]; errors: { key: string; error: string }[] }> {
+  const { DeleteObjectsCommand } = await loadS3Sdk();
+  const deleted: string[] = [];
+  const errors: { key: string; error: string }[] = [];
+  for (let i = 0; i < keys.length; i += S3_DELETE_MAX_KEYS) {
+    const result = await client.send(
+      new DeleteObjectsCommand({
+        Bucket: bucket,
+        Delete: {
+          Objects: keys.slice(i, i + S3_DELETE_MAX_KEYS).map((key) => ({ Key: key })),
+          Quiet: false,
+        },
+      }),
+    );
+    for (const obj of result.Deleted ?? []) {
+      if (obj.Key) deleted.push(obj.Key);
+    }
+    for (const err of result.Errors ?? []) {
+      errors.push({ key: err.Key || "", error: err.Message || "Unknown error" });
+    }
+  }
+  return { deleted, errors };
+}
+
 /**
  * S3 file operations implementation
  * Handles all file-related operations for S3-compatible storage providers
@@ -164,23 +201,11 @@ export class FileOperations {
 
   async batchDelete(options: BatchDeleteOptions): Promise<BatchDeleteResult> {
     try {
-      const { DeleteObjectsCommand } = await loadS3Sdk();
-      const command = new DeleteObjectsCommand({
-        Bucket: this.config.bucket,
-        Delete: {
-          Objects: options.keys.map((key) => ({ Key: key })),
-          Quiet: false,
-        },
-      });
-
-      const result = await this.client.send(command);
-
-      const deleted = result.Deleted?.map((obj) => obj.Key).filter(Boolean) as string[];
-      const errors =
-        result.Errors?.map((err) => ({
-          key: err.Key || "",
-          error: err.Message || "Unknown error",
-        })) || [];
+      const { deleted, errors } = await deleteObjectsBatched(
+        this.client,
+        this.config.bucket,
+        options.keys,
+      );
 
       return {
         // Partial failures: S3 returns `result.Errors` for objects it could not
@@ -414,6 +439,11 @@ export class FileOperations {
     // percent-encoding used by `copy`/`renameFolder`), while `/` separators are
     // preserved.
     const encodedKey = key.split("/").map(encodeURIComponent).join("/");
-    return `https://${this.config.bucket}.s3.${this.config.region}.amazonaws.com/${encodedKey}`;
+    // Spaces exposes a per-region host instead of the AWS virtual-hosted style.
+    const host =
+      this.config.provider === "digitalocean"
+        ? `${this.config.bucket}.${this.config.region}.digitaloceanspaces.com`
+        : `${this.config.bucket}.s3.${this.config.region}.amazonaws.com`;
+    return `https://${host}/${encodedKey}`;
   }
 }

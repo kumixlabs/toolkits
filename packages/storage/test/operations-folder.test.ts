@@ -52,6 +52,39 @@ describe("FolderOperations error and edge branches", () => {
     expect(res.error).toBe("Delete folder failed");
   });
 
+  it("deleteFolder reports per-key delete errors", async () => {
+    const client: any = {
+      send: vi
+        .fn()
+        .mockResolvedValueOnce({ Contents: [{ Key: "folder/a.txt" }, { Key: "folder/b.txt" }] })
+        .mockResolvedValueOnce({
+          Deleted: [{ Key: "folder/a.txt" }],
+          Errors: [{ Key: "folder/b.txt", Code: "AccessDenied", Message: "Access Denied" }],
+        }),
+    };
+    const ops = new FolderOperations(client, config);
+    const res = await ops.deleteFolder({ path: "folder", recursive: true });
+    expect(res.success).toBe(false);
+    expect(res.deletedFiles).toEqual(["folder/a.txt"]);
+    expect(res.error).toContain("1 of 2");
+    expect(res.error).toContain("Access Denied");
+  });
+
+  it("renameFolder reports sources that failed to delete", async () => {
+    const client: any = {
+      send: vi
+        .fn()
+        .mockResolvedValueOnce({ Contents: [{ Key: "old/a.txt" }] })
+        .mockResolvedValueOnce({ CopyObjectResult: { ETag: '"e"' } })
+        .mockResolvedValueOnce({ Deleted: [], Errors: [{ Key: "old/a.txt", Message: "denied" }] }),
+    };
+    const ops = new FolderOperations(client, config);
+    const res = await ops.renameFolder({ oldPath: "old", newPath: "new" });
+    expect(res.success).toBe(false);
+    expect(res.movedFiles).toEqual(["new/a.txt"]);
+    expect(res.error).toContain("denied");
+  });
+
   it("listFolders handles empty result and custom delimiter", async () => {
     const client: any = { send: vi.fn().mockResolvedValue({}) };
     const ops = new FolderOperations(client, config);

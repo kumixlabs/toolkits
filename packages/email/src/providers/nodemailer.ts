@@ -73,6 +73,11 @@ export class NodemailerProvider implements IEmailProvider {
   }
 
   async send(options: SendEmailOptions): Promise<EmailResult> {
+    // SMTP has no scheduling; dropping the field would send immediately at the
+    // wrong time, so refuse up front (Resend supports `scheduledAt`).
+    if (options.scheduledAt) {
+      return { success: false, error: "Nodemailer does not support scheduled sending" };
+    }
     try {
       const transporter = await this.getTransporter();
 

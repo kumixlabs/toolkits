@@ -41,11 +41,13 @@ cd packages/mcp
 bun run dev
 ```
 
-### Testing
+### Smoke Test
+
+`bun run test` runs `node dist/index.js --test`: loads the package index and asserts at least one `@kumix/*` package was found, so a broken build, missing `package.json`, or empty scan fails instead of passing unconditionally.
 
 ```bash
 cd packages/mcp
-bun run test
+bun run build && bun run test
 ```
 
 ## Configuration

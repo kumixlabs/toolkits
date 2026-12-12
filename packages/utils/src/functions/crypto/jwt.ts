@@ -4,11 +4,11 @@
  * Includes validation and error handling for production use
  */
 
-import jwt from "jsonwebtoken";
+import runtimeJwt, { type SignOptions } from "jsonwebtoken";
 
 import { logger } from "../logging/logger";
 
-export { jwt };
+export const jwt: typeof import("jsonwebtoken") = runtimeJwt;
 
 /**
  * Interface for JWT payload data
@@ -123,7 +123,7 @@ export function generateJWT(payload: JWTPayload, secret: string, options: JWTOpt
     ...(typeof exp === "undefined" ? { expiresIn } : {}),
     ...(issuer && { issuer }),
     ...(audience && { audience }),
-  } as jwt.SignOptions;
+  } as SignOptions;
 
   // jwt.sign failures (bad secret format, invalid expiresIn string, ...)
   // propagate as exceptions instead of being swallowed into `null`.

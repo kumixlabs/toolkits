@@ -58,11 +58,28 @@ export async function fetchWithRetry(
 ): Promise<Response> {
   const { timeout = 5000, maxRetries = 10, retryDelay = 1000 } = options;
 
+  const signal =
+    init?.signal ??
+    (typeof Request !== "undefined" && input instanceof Request ? input.signal : undefined);
+  const wait = (delay: number) =>
+    new Promise<void>((resolve, reject) => {
+      signal?.throwIfAborted();
+      const abort = () => {
+        clearTimeout(timer);
+        reject(signal?.reason);
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", abort);
+        resolve();
+      }, delay);
+      signal?.addEventListener("abort", abort, { once: true });
+    });
   let lastError: Error | null = null;
   let httpError: Error | null = null;
 
   let lastStatus = 0;
   for (let i = 0; i < maxRetries; i++) {
+    signal?.throwIfAborted();
     const controller = new AbortController();
     const timeoutId = setTimeout(() => {
       controller.abort();
@@ -71,7 +88,7 @@ export async function fetchWithRetry(
     try {
       const response = await fetch(input, {
         ...init,
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
       });
 
       clearTimeout(timeoutId);
@@ -86,7 +103,7 @@ export async function fetchWithRetry(
       if (response.status === 429 || response.status >= 500) {
         httpError = new Error(`HTTP error ${response.status}`);
         const delay = retryDelay + i ** 2 * 50;
-        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (i + 1 < maxRetries) await wait(delay);
         continue;
       }
 
@@ -109,6 +126,7 @@ export async function fetchWithRetry(
       break;
     } catch (error) {
       clearTimeout(timeoutId);
+      signal?.throwIfAborted();
       lastError = error instanceof Error ? error : new Error(String(error));
 
       // If this is the last retry, throw the error
@@ -118,7 +136,7 @@ export async function fetchWithRetry(
 
       // For network errors or timeouts, wait and retry
       const delay = retryDelay + i ** 2 * 50;
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      await wait(delay);
     }
   }
 

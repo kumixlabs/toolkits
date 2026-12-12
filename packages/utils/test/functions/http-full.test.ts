@@ -114,6 +114,17 @@ describe("fetchWithTimeout", () => {
 });
 
 describe("fetchWithRetry", () => {
+  it("aborts during backoff without a second request", async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 503 }));
+    try {
+      const pending = fetchWithRetry("/busy", { signal: controller.signal }, { retryDelay: 60000 });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      controller.abort(new Error("cancelled"));
+      await expect(pending).rejects.toThrow("cancelled");
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally { fetchMock.mockRestore(); }
+  });
   afterEach(() => {
     vi.restoreAllMocks();
   });

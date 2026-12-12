@@ -53,21 +53,20 @@
   ],
   "devDependencies": {
     "@kumix/tsconfig": "^0.1.0",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@types/nodemailer": "^8.0.2",
     "@types/react": "^19.3.3",
-    "nodemailer": "^10.6.4",
+    "nodemailer": "^10.6.6",
     "react": "^19.3.1",
-    "react-email": "^6.11.19",
-    "resend": "^6.42.0",
-    "tsdown": "0.23.9",
-    "typescript": "catalog:"
+    "react-email": "^6.11.20",
+    "resend": "^6.44.0",
+    "tsdown": "0.23.10"
   },
   "peerDependencies": {
     "nodemailer": ">=10.0.0",
-    "react": ">=18.0.0 || >=19.0.0-rc.0",
-    "react-email": ">=6.9.0",
-    "resend": ">=6.25.0"
+    "react": ">=18.0.0",
+    "react-email": ">=6.11.0",
+    "resend": ">=6.40.0"
   },
   "peerDependenciesMeta": {
     "nodemailer": {

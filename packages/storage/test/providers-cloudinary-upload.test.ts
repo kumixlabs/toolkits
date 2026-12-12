@@ -33,11 +33,32 @@ describe("CloudinaryProvider branches", () => {
     });
   });
 
-  it("upload with string file (no base64 conversion)", async () => {
+  it("upload treats a plain string as text content", async () => {
     const provider = new CloudinaryProvider(config);
-    const res = await provider.upload({ key: "folder/photo.jpg", file: "raw-string" });
+    const res = await provider.upload({ key: "folder/notes.txt", file: "hello" });
     expect(res.success).toBe(true);
-    expect(res.key).toBe("uploads/folder/photo");
+    expect(cloudinary.uploader.upload).toHaveBeenCalledWith(
+      "data:text/plain;base64,aGVsbG8=",
+      expect.objectContaining({ resource_type: "raw" }),
+    );
+  });
+
+  it("upload passes URLs and data URIs through untouched", async () => {
+    const provider = new CloudinaryProvider(config);
+    await provider.upload({
+      key: "folder/photo.jpg",
+      file: "https://example.com/a.jpg",
+      contentType: "image/jpeg",
+    });
+    await provider.upload({
+      key: "folder/photo.jpg",
+      file: "data:image/png;base64,iVBORw0KGgo=",
+      contentType: "image/png",
+    });
+    expect(vi.mocked(cloudinary.uploader.upload).mock.calls.map(([file]) => file)).toEqual([
+      "https://example.com/a.jpg",
+      "data:image/png;base64,iVBORw0KGgo=",
+    ]);
   });
 
   it("upload detects image content type", async () => {

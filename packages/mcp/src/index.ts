@@ -9,12 +9,14 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { glob } from "glob";
 import { z } from "zod";
 
-// Get current directory for ESM modules
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-// Get the correct packages directory relative to this file
-// This works regardless of where the server is run from
-const PACKAGES_DIR = resolve(__dirname, "..", "..");
+const __dirname = dirname(fileURLToPath(import.meta.url));
+// Repo root (three levels up from packages/mcp/dist|src). Used as the `cwd` for
+// glob so that ignore patterns are matched against project-relative paths
+// (glob does not match ignore patterns against absolute paths reliably).
+const PACKAGES_ROOT = resolve(__dirname, "..", "..", "..");
+
+// Directories to never scan when looking for package.json or source files.
+const SCAN_IGNORE = ["**/node_modules/**", "**/dist/**"];
 
 // Read this package's version at startup so the advertised server version
 // stays in sync with package.json (avoids drift between the two). Reading the
@@ -28,20 +30,7 @@ try {
   // keep default
 }
 
-// Check for test flag
-const isTestMode = process.argv.includes("--test");
-
-if (isTestMode) {
-  console.log("✅ MCP server executable test passed");
-  process.exit(0);
-}
-
-interface ComponentInfo {
-  name: string;
-  package: string;
-  path: string;
-}
-
+// Package information cache
 interface PackageInfo {
   name: string;
   version: string;
@@ -56,54 +45,58 @@ interface PackageInfo {
   category: string;
 }
 
-// Package information cache
+interface ComponentInfo {
+  name: string;
+  package: string;
+  path: string;
+}
+
 const packages = new Map<string, PackageInfo>();
-// Components indexed by basename. Multiple files across packages can share a
-// name (every package has index.ts, config.ts, helpers.ts, types.ts), so we
-// store an array per name instead of overwriting on collision.
-const components = new Map<string, ComponentInfo[]>();
+const components = new Map<string, ComponentInfo>();
 
 class KumixToolkitsMCPServer {
   private async loadPackageInfo(): Promise<void> {
     try {
-      // Scan packages directory (exclude node_modules and dist)
-      const packageDirs = await glob(join(PACKAGES_DIR, "**/package.json"), {
-        ignore: ["**/node_modules/**", "**/dist/**"],
+      // Scan the repo's packages/ directory. Using a relative pattern with
+      // `cwd` is required: glob's `ignore` patterns are matched against
+      // project-relative paths, so absolute patterns would let node_modules
+      // and dist sneak back in.
+      const packageDirs = await glob("packages/**/package.json", {
+        cwd: PACKAGES_ROOT,
         windowsPathsNoEscape: true,
+        ignore: SCAN_IGNORE,
       });
 
-      // Get parent directories of all package.json files
-      const allPackageDirs = packageDirs.map((pkgJsonPath) => dirname(pkgJsonPath));
-
-      for (const packageDir of allPackageDirs) {
+      for (const relativePackageDir of packageDirs.map((p) => dirname(p))) {
+        const packageDir = resolve(PACKAGES_ROOT, relativePackageDir);
         const packageJsonPath = join(packageDir, "package.json");
 
         try {
-          await access(packageJsonPath);
           const packageJsonContent = await readFile(packageJsonPath, "utf-8");
           const packageJson = JSON.parse(packageJsonContent);
 
           if (packageJson.name?.startsWith("@kumix/") && packageJson.name !== "@kumix/mcp") {
             // Check if package has src directory
             const srcDir = join(packageDir, "src");
+            const hasSrcDir = await access(srcDir).then(
+              () => true,
+              () => false,
+            );
             let componentFiles: string[] = [];
-            let hasSrcDir = false;
 
-            try {
-              await access(srcDir);
-              hasSrcDir = true;
-
-              // Get all TypeScript/TSX files in src directory
-              componentFiles = await glob(join(srcDir, "**/*.{ts,tsx}"), {
+            if (hasSrcDir) {
+              // Relative pattern + cwd so the ignore patterns apply.
+              const relativeSrc = relative(PACKAGES_ROOT, srcDir).replace(/\\/g, "/");
+              const componentFileRel = await glob(`${relativeSrc}/**/*.{ts,tsx}`, {
+                cwd: PACKAGES_ROOT,
                 windowsPathsNoEscape: true,
+                ignore: ["**/*.test.ts", "**/*.test.tsx", ...SCAN_IGNORE],
               });
-            } catch (_error) {
-              // Package doesn't have src directory (like config packages)
-              hasSrcDir = false;
+              componentFiles = componentFileRel.map((p) => resolve(PACKAGES_ROOT, p));
             }
 
             // Extract exported components/members from package.json exports
-            const exports = Object.keys(packageJson.exports || {})
+            const exportEntries = Object.keys(packageJson.exports || {})
               .filter((key) => key !== "./package.json")
               .map((key) => key.replace("./", ""));
 
@@ -112,7 +105,7 @@ class KumixToolkitsMCPServer {
               version: packageJson.version,
               description: packageJson.description,
               main: packageJson.main,
-              exports: exports,
+              exports: exportEntries,
               dependencies: packageJson.dependencies || {},
               devDependencies: packageJson.devDependencies || {},
               srcDir: hasSrcDir ? srcDir : null,
@@ -123,30 +116,23 @@ class KumixToolkitsMCPServer {
 
             packages.set(packageJson.name, packageInfo);
 
-            // Index components only if src directory exists. Multiple files
-            // (across packages) can share the same basename — append to the
-            // existing array so `find_component index` returns every match
-            // instead of just the last one seen.
+            // Index components only if src directory exists
             if (hasSrcDir) {
               for (const componentFile of componentFiles) {
                 const componentName = basename(componentFile, extname(componentFile));
                 const relativePath = relative(srcDir, componentFile).replace(/\\/g, "/");
 
-                const list = components.get(componentName) ?? [];
-                list.push({
+                // Key = pkg/path; basename alone collides across packages (every pkg has index.ts).
+                components.set(`${packageJson.name}/${relativePath}`, {
                   name: componentName,
                   package: packageJson.name,
                   path: relativePath,
                 });
-                components.set(componentName, list);
               }
             }
           }
         } catch (error) {
-          // A malformed package.json used to silently drop the entire package
-          // from the listing with no signal. Surface the failure so it is
-          // diagnosable instead.
-          console.error(`Skipping ${packageJsonPath}:`, error);
+          console.error(`[mcp] failed to read ${packageJsonPath}:`, error);
         }
       }
     } catch (error) {
@@ -155,10 +141,6 @@ class KumixToolkitsMCPServer {
   }
 
   private getPackageCategory(packageName: string): string {
-    // Only categories that actually match packages in this workspace are
-    // returned. The previous `config` and `toolkits` branches never matched
-    // any real `@kumix/*` package, so clients filtering by them got empty
-    // results — keep the enum (and filter) honest.
     if (packageName.includes("email")) return "email";
     if (packageName.includes("storage")) return "storage";
     if (packageName.includes("utils")) return "utils";
@@ -179,7 +161,7 @@ class KumixToolkitsMCPServer {
     return {
       content: [
         {
-          type: "text" as "text",
+          type: "text" as const,
           text: JSON.stringify(
             {
               packages: filteredPackages.map((pkg) => ({
@@ -207,9 +189,10 @@ class KumixToolkitsMCPServer {
     const pkg = packages.get(packageName);
     if (!pkg) {
       return {
+        isError: true,
         content: [
           {
-            type: "text" as "text",
+            type: "text" as const,
             text: JSON.stringify(
               {
                 error: `Package ${packageName} not found`,
@@ -223,28 +206,13 @@ class KumixToolkitsMCPServer {
       };
     }
 
+    // Strip filesystem-absolute fields before returning to the client.
+    const { packageDir, srcDir, componentFiles, ...safeInfo } = pkg;
     return {
       content: [
         {
-          type: "text" as "text",
-          text: JSON.stringify(
-            {
-              // Surface a curated, sanitized subset of the cached package info.
-              // Previously the raw cache entry was returned, leaking absolute
-              // filesystem paths (`packageDir`, `srcDir`) and the full devDeps
-              // list which isn't useful to clients.
-              name: pkg.name,
-              version: pkg.version,
-              description: pkg.description,
-              main: pkg.main,
-              exports: pkg.exports,
-              category: pkg.category,
-              dependencies: pkg.dependencies,
-              componentCount: pkg.componentFiles.length,
-            },
-            null,
-            2,
-          ),
+          type: "text" as const,
+          text: JSON.stringify(safeInfo, null, 2),
         },
       ],
     };
@@ -255,14 +223,9 @@ class KumixToolkitsMCPServer {
       await this.loadPackageInfo();
     }
 
-    // Components are now keyed by basename with an array value (to handle
-    // cross-package name collisions like `index.ts`). Flatten + filter.
-    let matchingComponents: ComponentInfo[] = [];
-    for (const [name, list] of components) {
-      if (name.toLowerCase().includes(componentName.toLowerCase())) {
-        matchingComponents.push(...list);
-      }
-    }
+    let matchingComponents = Array.from(components.values()).filter((comp) =>
+      comp.name.toLowerCase().includes(componentName.toLowerCase()),
+    );
 
     if (packageFilter) {
       matchingComponents = matchingComponents.filter((comp) =>
@@ -273,7 +236,7 @@ class KumixToolkitsMCPServer {
     return {
       content: [
         {
-          type: "text" as "text",
+          type: "text" as const,
           text: JSON.stringify(
             {
               components: matchingComponents,
@@ -295,9 +258,10 @@ class KumixToolkitsMCPServer {
     const pkg = packages.get(packageName);
     if (!pkg) {
       return {
+        isError: true,
         content: [
           {
-            type: "text" as "text",
+            type: "text" as const,
             text: JSON.stringify(
               {
                 error: `Package ${packageName} not found`,
@@ -310,15 +274,19 @@ class KumixToolkitsMCPServer {
       };
     }
 
-    // Handle packages without src directory (config packages)
-    const baseDir = pkg.srcDir || pkg.packageDir;
-    const fullPath = resolve(baseDir, componentPath);
+    // Resolve the requested path and ensure it stays inside the package directory.
+    // Without this, a caller could request "../../.env" or similar to read files
+    // outside the intended scope (path traversal).
+    const baseDir = pkg.srcDir ?? pkg.packageDir;
+    const packageRoot = resolve(pkg.packageDir);
+    const resolvedPath = resolve(baseDir, componentPath);
 
     // Restrict to safe source extensions so this tool can't be used to read
     // arbitrary files (package.json, .env, lock files, etc.).
     const allowedExtensions = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]);
-    if (!allowedExtensions.has(extname(fullPath).toLowerCase())) {
+    if (!allowedExtensions.has(extname(resolvedPath).toLowerCase())) {
       return {
+        isError: true,
         content: [
           {
             type: "text" as const,
@@ -326,7 +294,7 @@ class KumixToolkitsMCPServer {
               {
                 error: `Unsupported file type. Allowed extensions: ${[...allowedExtensions].join(", ")}`,
                 package: packageName,
-                requestedPath: componentPath,
+                component: componentPath,
               },
               null,
               2,
@@ -336,22 +304,16 @@ class KumixToolkitsMCPServer {
       };
     }
 
-    // Prevent path traversal. The previous `startsWith` check was prefix-based
-    // and matched sibling directories whose name began with the same string
-    // (e.g. `/.../packages/email` also matched `/.../packages/email-secret`).
-    // Use a separator-aware comparison instead.
-    const normalizedBase = resolve(baseDir);
-    const isInsideBase = fullPath === normalizedBase || fullPath.startsWith(normalizedBase + sep);
-    if (!isInsideBase) {
+    if (resolvedPath !== packageRoot && !resolvedPath.startsWith(`${packageRoot}${sep}`)) {
       return {
+        isError: true,
         content: [
           {
             type: "text" as const,
             text: JSON.stringify(
               {
-                error: `Access denied: path escapes package directory`,
+                error: `Component path escapes package directory: ${componentPath}`,
                 package: packageName,
-                requestedPath: componentPath,
               },
               null,
               2,
@@ -362,12 +324,12 @@ class KumixToolkitsMCPServer {
     }
 
     try {
-      const code = await readFile(fullPath, "utf-8");
+      const code = await readFile(resolvedPath, "utf-8");
 
       return {
         content: [
           {
-            type: "text" as "text",
+            type: "text" as const,
             text: JSON.stringify(
               {
                 package: packageName,
@@ -380,11 +342,13 @@ class KumixToolkitsMCPServer {
           },
         ],
       };
-    } catch (_error) {
+    } catch (error) {
+      console.error(`[mcp] read_component_code failed for ${packageName}/${componentPath}:`, error);
       return {
+        isError: true,
         content: [
           {
-            type: "text" as "text",
+            type: "text" as const,
             text: JSON.stringify(
               {
                 error: `Component file not found: ${componentPath}`,
@@ -407,9 +371,10 @@ class KumixToolkitsMCPServer {
     const pkg = packages.get(packageName);
     if (!pkg) {
       return {
+        isError: true,
         content: [
           {
-            type: "text" as "text",
+            type: "text" as const,
             text: JSON.stringify(
               {
                 error: `Package ${packageName} not found`,
@@ -423,18 +388,15 @@ class KumixToolkitsMCPServer {
     }
 
     // Try to find README or examples
-    const readmePath = pkg.srcDir
-      ? join(pkg.srcDir, "..", "README.md")
-      : join(pkg.packageDir, "README.md");
+    const readmePath = join(pkg.packageDir, "README.md");
 
     try {
-      await access(readmePath);
       const readme = await readFile(readmePath, "utf-8");
 
       return {
         content: [
           {
-            type: "text" as "text",
+            type: "text" as const,
             text: JSON.stringify(
               {
                 package: packageName,
@@ -450,14 +412,14 @@ class KumixToolkitsMCPServer {
           },
         ],
       };
-    } catch (_error) {
-      // Generate basic usage example
+    } catch {
+      // No README — fall back to a generated example.
       const example = this.generateUsageExample(packageName, componentName);
 
       return {
         content: [
           {
-            type: "text" as "text",
+            type: "text" as const,
             text: JSON.stringify(
               {
                 package: packageName,
@@ -474,7 +436,7 @@ class KumixToolkitsMCPServer {
     }
   }
 
-  private generateUsageExample(packageName: string, _componentName?: string): string {
+  private generateUsageExample(packageName: string, componentName?: string): string {
     if (packageName.includes("email")) {
       return `// Email usage example
 import { createEmail } from "${packageName}";
@@ -527,13 +489,15 @@ const hashed = await hashPassword("password123");`;
     }
 
     // Default fallback
+    const importTarget = componentName ? `{ ${componentName} }` : "* as pkg";
     return `// Example usage for ${packageName}
+import ${importTarget} from "${packageName}";
+
 // See the package README for available exports and API.`;
   }
 }
 
-// Create server instance. Version is sourced from package.json above so the
-// advertised version stays in sync with the published package.
+// Create server instance
 const server = new McpServer({
   name: "Kumix Toolkits",
   version: SERVER_VERSION,
@@ -636,6 +600,29 @@ server.registerTool(
     return result;
   },
 );
+
+/**
+ * Smoke test mode: `node dist/index.js --test` (used by `bun run test`).
+ * Loads the package index and asserts real data so a broken build,
+ * missing package.json, or empty scan fails the test instead of
+ * unconditionally passing.
+ */
+if (process.argv.includes("--test")) {
+  try {
+    await kumixServer.listPackages();
+    if (packages.size === 0) {
+      console.error("❌ MCP server test failed: no @kumix/ packages found");
+      process.exit(1);
+    }
+    console.log(
+      `✅ MCP server test passed (v${SERVER_VERSION}, ${packages.size} packages, ${components.size} components)`,
+    );
+    process.exit(0);
+  } catch (error) {
+    console.error("❌ MCP server test failed:", error);
+    process.exit(1);
+  }
+}
 
 /**
  * Main entry point for the Kumix Toolkits MCP Server

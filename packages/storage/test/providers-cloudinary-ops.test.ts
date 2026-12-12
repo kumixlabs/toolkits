@@ -26,48 +26,83 @@ describe("CloudinaryProvider delete/list/folder branches", () => {
     (cloudinary.api as any).resource = vi.fn();
     (cloudinary.api as any).resources = vi.fn();
     (cloudinary.api as any).delete_resources_by_prefix = vi.fn().mockResolvedValue({});
+    (cloudinary.api as any).delete_resources = vi.fn();
     (cloudinary.api as any).delete_folder = vi.fn().mockResolvedValue({});
     (cloudinary.api as any).root_folders = vi.fn();
     (cloudinary.uploader as any).destroy = vi.fn().mockResolvedValue({ result: "ok" });
   });
 
-  it("delete resolves image resource type", async () => {
-    (cloudinary.api.resource as any).mockResolvedValueOnce({});
-    const provider = new CloudinaryProvider(config);
-    const res = await provider.delete({ key: "folder/photo.jpg" });
-    expect(res.success).toBe(true);
+  it.each([
+    ["uploads/folder/photo.jpg", "uploads/folder/photo", "image"],
+    ["clip.v2", "uploads/clip.v2", "video"],
+    ["file.bin", "uploads/file.bin", "raw"],
+  ])("deletes only the unique match for %s", async (key,id,type) => {
+    assets(type + ":" + id);
+    expect(await new CloudinaryProvider(config).delete({key})).toEqual({success:true});
+    expect(cloudinary.uploader.destroy).toHaveBeenCalledWith(id,{resource_type:type,invalidate:true});
   });
 
-  it("delete falls back to video resource type", async () => {
-    (cloudinary.api.resource as any)
-      .mockRejectedValueOnce(new Error("no image"))
-      .mockResolvedValueOnce({});
-    const provider = new CloudinaryProvider(config);
-    const res = await provider.delete({ key: "folder/clip.mp4" });
-    expect(res.success).toBe(true);
+  it.each([[], ["image:file", "video:file"]])("does not destroy missing or ambiguous keys", async (...entries) => {
+    assets(...entries);
+    expect((await new CloudinaryProvider(configNoFolder).delete({key:"file"})).success).toBe(false);
+    expect(cloudinary.uploader.destroy).not.toHaveBeenCalled();
   });
 
-  it("delete falls back to raw resource type", async () => {
-    (cloudinary.api.resource as any).mockRejectedValue(new Error("nope"));
+  it("does not destroy after a partial lookup fails", async () => {
+    vi.mocked(cloudinary.api.resource).mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("lookup failed"));
+    expect((await new CloudinaryProvider(configNoFolder).delete({key:"file"})).error).toBe("lookup failed");
+    expect(cloudinary.uploader.destroy).not.toHaveBeenCalled();
+  });
+
+  it("reports unsuccessful destroy", async () => {
+    assets("raw:file");
+    vi.mocked(cloudinary.uploader.destroy).mockResolvedValueOnce({result:"not found"});
+    expect((await new CloudinaryProvider(configNoFolder).delete({key:"file"})).success).toBe(false);
+  });
+
+  function assets(...entries: string[]) {
+    (cloudinary.api.resource as any).mockImplementation(async (id:string, opts:{resource_type:string}) => { if (!entries.includes(`${opts.resource_type}:${id}`)) throw {http_code:404}; return {}; });
+  }
+
+  it("refuses ambiguous delete and preserves raw extensions in exists",async()=>{ assets("image:uploads/photo.v2","raw:uploads/photo.v2","raw:uploads/document.pdf"); const provider=new CloudinaryProvider(config); expect(await provider.exists("uploads/document.pdf")).toEqual({exists:true}); expect((await provider.batchDelete({keys:["photo.v2"]})).success).toBe(false); expect(cloudinary.api.delete_resources).not.toHaveBeenCalled(); });
+
+  it.each([
+    ["photo.v2.jpg", "image/jpeg", "photo.v2", "image"],
+    ["photo.jpg", "image/jpeg", "photo", "image"],
+    ["clip.mp4", "video/mp4", "clip", "video"],
+    ["doc.txt", "text/plain", "doc.txt", "raw"],
+  ])("batch deletes the upload result for %s", async (key, contentType, id, type) => {
     const provider = new CloudinaryProvider(configNoFolder);
-    const res = await provider.delete({ key: "file.bin" });
-    expect(res.success).toBe(true);
+    vi.mocked(cloudinary.uploader.upload).mockResolvedValueOnce({ public_id: id } as any);
+    assets(`${type}:${id}`);
+    vi.mocked(cloudinary.api.delete_resources).mockResolvedValueOnce({ deleted: { [id]: "deleted" } });
+    const uploaded = await provider.upload({ key, contentType, file: Buffer.from("test") });
+    expect(uploaded.key).toBe(id);
+    const result = await provider.batchDelete({ keys: [uploaded.key!] });
+    expect(result.success).toBe(true);
+    expect(cloudinary.api.delete_resources).toHaveBeenCalledWith([id], { resource_type: type });
   });
 
-  it("delete single-segment key without folder config", async () => {
-    (cloudinary.api.resource as any).mockRejectedValue(new Error("nope"));
-    const provider = new CloudinaryProvider(configNoFolder);
-    const res = await provider.delete({ key: "file" });
-    expect(res.success).toBe(true);
-  });
-
-  it("delete returns error when destroy throws", async () => {
-    (cloudinary.api.resource as any).mockRejectedValue(new Error("nope"));
-    (cloudinary.uploader.destroy as any).mockRejectedValueOnce(new Error("destroy boom"));
+  it("batchDelete groups keys by resource type and reports not_found", async () => {
+    assets("image:uploads/a", "image:uploads/b", "video:uploads/clip", "raw:uploads/doc.txt");
+    const deleteResources = cloudinary.api.delete_resources as any;
+    deleteResources
+      .mockResolvedValueOnce({ deleted: { "uploads/a": "deleted", "uploads/b": "not_found" } })
+      .mockResolvedValueOnce({ deleted: { "uploads/clip": "deleted" } })
+      .mockResolvedValueOnce({ "uploads/doc.txt": "deleted" }); // flat (legacy) shape
     const provider = new CloudinaryProvider(config);
-    const res = await provider.delete({ key: "folder/photo.jpg" });
-    expect(res.success).toBe(false);
-    expect(res.error).toBe("destroy boom");
+    const res = await provider.batchDelete({ keys: ["a.jpg", "b.jpg", "clip.mp4", "doc.txt"] });
+
+    expect(deleteResources.mock.calls).toEqual([
+      [["uploads/a", "uploads/b"], { resource_type: "image" }],
+      [["uploads/clip"], { resource_type: "video" }],
+      [["uploads/doc.txt"], { resource_type: "raw" }],
+    ]);
+    expect(res).toEqual({
+      success: false,
+      deleted: ["a.jpg", "clip.mp4", "doc.txt"],
+      errors: [{ key: "b.jpg", error: "Delete failed: not_found" }],
+    });
   });
 
   it("list paginates one resource type per call with encoded token", async () => {

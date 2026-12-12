@@ -8,12 +8,7 @@
  * @public
  */
 export type S3ProviderType =
-  | "aws"
-  | "cloudflare-r2"
-  | "minio"
-  | "digitalocean"
-  | "supabase"
-  | "custom";
+  "aws" | "cloudflare-r2" | "minio" | "digitalocean" | "supabase" | "custom";
 
 /**
  * All supported storage provider types

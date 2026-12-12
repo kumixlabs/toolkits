@@ -25,31 +25,28 @@
   "license": "MIT",
   "devDependencies": {
     "@arethetypeswrong/core": "^0.18.5",
-    "@biomejs/biome": "^2.6.10",
+    "@biomejs/biome": "^2.6.11",
     "@changesets/changelog-github": "^2.0.1",
-    "@changesets/cli": "^3.1.0",
+    "@changesets/cli": "^3.2.0",
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",
     "@kumix/biome-config": "^0.2.1",
     "@types/bun": "^1.4.5",
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@vitest/coverage-v8": "^5.1.2",
     "husky": "^9.1.7",
     "lint-staged": "^17.7.0",
     "publint": "^0.3.25",
     "rimraf": "^6.1.4",
     "turbo": "^2.11.14",
-    "typescript": "catalog:",
+    "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   },
   "workspaces": {
     "packages": [
       "packages/*",
       "apps/*"
-    ],
-    "catalog": {
-      "typescript": "6.0.3"
-    }
+    ]
   },
   "lint-staged": {
     "*.{js,jsx,ts,tsx,cjs,mjs,cts,mts}": "biome check --write --no-errors-on-unmatched",

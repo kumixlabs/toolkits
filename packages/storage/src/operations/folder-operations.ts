@@ -22,10 +22,8 @@ import type {
   RenameFolderResult,
   S3Config,
 } from "../types";
+import { deleteObjectsBatched } from "./file-operations";
 import { loadS3Sdk } from "./s3-sdk";
-
-/** S3 DeleteObjectsCommand allows at most 1000 keys per request */
-const S3_DELETE_MAX_KEYS = 1000;
 
 /**
  * List ALL objects under a prefix, following pagination (handles >1000 keys)
@@ -51,33 +49,6 @@ async function listAllObjects(
     continuationToken = result.IsTruncated ? result.NextContinuationToken : undefined;
   } while (continuationToken);
   return objects;
-}
-
-/** Delete objects in batches of 1000 (S3 hard limit per DeleteObjectsCommand) */
-async function deleteObjectsBatched(
-  client: S3Client,
-  bucket: string,
-  keys: string[],
-): Promise<string[]> {
-  const { DeleteObjectsCommand } = await loadS3Sdk();
-  const deleted: string[] = [];
-  for (let i = 0; i < keys.length; i += S3_DELETE_MAX_KEYS) {
-    const batch = keys.slice(i, i + S3_DELETE_MAX_KEYS);
-    const command = new DeleteObjectsCommand({
-      Bucket: bucket,
-      Delete: {
-        Objects: batch.map((key) => ({ Key: key })),
-        Quiet: true,
-      },
-    });
-    const result = await client.send(command);
-    if (result.Deleted) {
-      for (const obj of result.Deleted) {
-        if (obj.Key) deleted.push(obj.Key);
-      }
-    }
-  }
-  return deleted;
 }
 
 /**
@@ -138,12 +109,21 @@ export class FolderOperations {
 
         // Delete all objects in batches of 1000
         const keys = allObjects.map((obj) => obj.Key!).filter(Boolean);
-        const deletedFiles = await deleteObjectsBatched(this.client, this.config.bucket, keys);
+        const { deleted, errors } = await deleteObjectsBatched(
+          this.client,
+          this.config.bucket,
+          keys,
+        );
 
-        return {
-          success: true,
-          deletedFiles,
-        };
+        // S3 deletes the rest anyway and lists the failures in `Errors`; don't
+        // report success while objects are still in the bucket.
+        return errors.length > 0
+          ? {
+              success: false,
+              deletedFiles: deleted,
+              error: `Failed to delete ${errors.length} of ${keys.length} objects (${errors[0].key}: ${errors[0].error})`,
+            }
+          : { success: true, deletedFiles: deleted };
       } else {
         // Just delete the folder placeholder
         const deleteCommand = new DeleteObjectsCommand({
@@ -300,12 +280,17 @@ export class FolderOperations {
 
       // Delete old folder contents in batches
       const oldKeys = allObjects.map((obj) => obj.Key!).filter(Boolean);
-      await deleteObjectsBatched(this.client, this.config.bucket, oldKeys);
+      const { errors } = await deleteObjectsBatched(this.client, this.config.bucket, oldKeys);
 
-      return {
-        success: true,
-        movedFiles,
-      };
+      // Sources are now duplicated at the destination; surface the leftovers
+      // instead of claiming a clean rename.
+      return errors.length > 0
+        ? {
+            success: false,
+            movedFiles,
+            error: `Copied ${movedFiles.length} files but failed to delete ${errors.length} source object(s) (${errors[0].key}: ${errors[0].error})`,
+          }
+        : { success: true, movedFiles };
     } catch (error) {
       return {
         success: false,

@@ -1,4 +1,4 @@
-import { CopyObjectCommand } from "@aws-sdk/client-s3";
+import { CopyObjectCommand, DeleteObjectsCommand } from "@aws-sdk/client-s3";
 import { describe, expect, it, vi } from "vitest";
 
 import { FileOperations } from "../src/operations/file-operations";
@@ -117,6 +117,20 @@ describe("FileOperations error and edge branches", () => {
     expect(res.errors![0].error).toBe("bd boom");
   });
 
+  it("batchDelete chunks keys into 1000-key requests", async () => {
+    vi.mocked(DeleteObjectsCommand).mockClear();
+    const client: any = { send: vi.fn().mockResolvedValue({ Deleted: [] }) };
+    const ops = new FileOperations(client, config);
+    const keys = Array.from({ length: 2500 }, (_, i) => `k${i}`);
+    const res = await ops.batchDelete({ keys });
+    expect(res.success).toBe(true);
+    expect(client.send).toHaveBeenCalledTimes(3);
+    const sizes = vi
+      .mocked(DeleteObjectsCommand)
+      .mock.calls.map(([input]) => (input as { Delete: { Objects: unknown[] } }).Delete.Objects.length);
+    expect(sizes).toEqual([1000, 1000, 500]);
+  });
+
   it("list returns empty files when no contents", async () => {
     const client: any = { send: vi.fn().mockResolvedValue({}) };
     const ops = new FileOperations(client, config);
@@ -215,5 +229,13 @@ describe("FileOperations error and edge branches", () => {
       endpoint: "https://proj.storage.supabase.co/storage/v1/s3",
     });
     expect(supa.getPublicUrl("a.txt")).toContain("/storage/v1/object/public");
+  });
+
+  it("getPublicUrl uses the Spaces host for digitalocean", () => {
+    const client: any = { send: vi.fn() };
+    const ops = new FileOperations(client, { ...config, provider: "digitalocean", region: "nyc3" });
+    expect(ops.getPublicUrl("a b.txt")).toBe(
+      "https://bucket.nyc3.digitaloceanspaces.com/a%20b.txt",
+    );
   });
 });

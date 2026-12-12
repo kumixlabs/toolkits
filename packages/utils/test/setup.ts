@@ -17,12 +17,10 @@ vi.mock("bcryptjs", () => ({
   },
 }));
 
-vi.mock("jsonwebtoken", () => ({
-  default: {
-    sign: vi.fn().mockReturnValue("mock_jwt_token"),
-    verify: vi.fn().mockReturnValue({ userId: 1, exp: Date.now() + 3600 }),
-    decode: vi.fn().mockReturnValue({ userId: 1 }),
-  },
+vi.mock("jsonwebtoken", () => ({ default: {
+  sign: vi.fn().mockReturnValue("mock_jwt_token"),
+  verify: vi.fn().mockReturnValue({ userId: 1, exp: Date.now() + 3600 }),
+  decode: vi.fn().mockReturnValue({ userId: 1 }), },
 }));
 
 vi.mock("node-fetch", () => ({

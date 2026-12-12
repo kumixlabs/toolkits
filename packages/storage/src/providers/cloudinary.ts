@@ -95,7 +95,11 @@ export class CloudinaryProvider implements StorageInterface {
       // Convert Buffer/Uint8Array to base64 for Cloudinary
       let fileData: string;
       if (typeof options.file === "string") {
-        fileData = options.file;
+        // Cloudinary fetches URLs and data URIs itself; any other string is the
+        // file's content — handed over raw it would be read as a local path.
+        fileData = /^(?:data:|https?:\/\/)/i.test(options.file)
+          ? options.file
+          : `data:${options.contentType || "text/plain"};base64,${bufferToBase64(new TextEncoder().encode(options.file))}`;
       } else {
         fileData = `data:${options.contentType || "application/octet-stream"};base64,${bufferToBase64(options.file instanceof Uint8Array ? options.file : new Uint8Array(options.file))}`;
       }
@@ -232,41 +236,40 @@ export class CloudinaryProvider implements StorageInterface {
     }
   }
 
+  private async deleteMatches(cloudinary: CloudinaryClient, key: string) {
+    const matches: [string, string][] = [];
+    const exact = this.toPublicId(key, "raw");
+    for (const type of ["image", "video", "raw"] as const) {
+      for (const id of new Set([exact, this.toPublicId(key, type)])) {
+        try {
+          await cloudinary.api.resource(id, { resource_type: type });
+          matches.push([type, id]);
+        } catch (error) {
+          if ((error as { http_code?: number })?.http_code !== 404) throw error;
+        }
+      }
+    }
+    return matches;
+  }
+
   async delete(options: DeleteOptions): Promise<DeleteResult> {
     try {
       const cloudinary = await this.getClient();
-      // Strip extension to get public_id
-      let publicId = options.key;
-      const dotIndex = publicId.lastIndexOf(".");
-      if (dotIndex > 0) {
-        publicId = publicId.slice(0, dotIndex);
-      }
-
-      // Add folder if enabled in config
-      if (this.config.folder) {
-        publicId = `${this.config.folder}/${publicId}`;
-      }
-
-      // Determine resource type from key/path
-      let resourceType: "image" | "video" | "raw" = "raw";
-
-      // Try to get resource info first to determine type
-      try {
-        await cloudinary.api.resource(publicId, { resource_type: "image" });
-        resourceType = "image";
-      } catch {
-        try {
-          await cloudinary.api.resource(publicId, { resource_type: "video" });
-          resourceType = "video";
-        } catch {
-          resourceType = "raw";
-        }
-      }
-
-      await cloudinary.uploader.destroy(publicId, {
-        resource_type: resourceType,
+      const matches = await this.deleteMatches(cloudinary, options.key);
+      if (matches.length !== 1)
+        return {
+          success: false,
+          error: matches.length ? "Ambiguous resource key" : "Delete failed: not_found",
+        };
+      const [type, id] = matches[0];
+      const { result } = await cloudinary.uploader.destroy(id, {
+        resource_type: type,
         invalidate: true,
       });
+      // `destroy` resolves rather than throws when nothing was removed.
+      if (result !== "ok") {
+        return { success: false, error: `Delete failed: ${String(result)}` };
+      }
 
       return {
         success: true,
@@ -282,32 +285,43 @@ export class CloudinaryProvider implements StorageInterface {
   async batchDelete(options: BatchDeleteOptions): Promise<BatchDeleteResult> {
     try {
       const cloudinary = await this.getClient();
-      // Convert keys to public_ids (strip extensions, add folder prefix)
-      const publicIds = options.keys.map((key) => {
-        let publicId = key;
-        const dotIndex = publicId.lastIndexOf(".");
-        if (dotIndex > 0) {
-          publicId = publicId.slice(0, dotIndex);
-        }
-        if (this.config.folder) {
-          publicId = `${this.config.folder}/${publicId}`;
-        }
-        return publicId;
-      });
 
-      const result = await cloudinary.api.delete_resources(publicIds);
-
-      // delete_resources returns an object keyed by public_id with status info
-      const deleted: string[] = [];
+      // `delete_resources` targets one resource_type per call, so group the keys
+      // by type — otherwise videos and raw files are looked up as images and
+      // come back `not_found` while being reported as deleted.
+      const keysByType = new Map<string, Map<string, string>>();
       const errors: { key: string; error: string }[] = [];
-
-      for (const [publicId, info] of Object.entries(result)) {
-        const originalKey = options.keys[publicIds.indexOf(publicId)] || publicId;
-        const status = (info as Record<string, unknown>)?.status;
-        if (status === "deleted" || status === "not_found") {
-          deleted.push(originalKey);
-        } else {
-          errors.push({ key: originalKey, error: `Delete status: ${String(status)}` });
+      const deleted: string[] = [];
+      for (const key of new Set(options.keys)) {
+        const matches = await this.deleteMatches(cloudinary, key);
+        if (matches.length !== 1) {
+          errors.push({
+            key,
+            error: matches.length ? "Ambiguous resource key" : "Delete failed: not_found",
+          });
+          continue;
+        }
+        const [type, id] = matches[0];
+        const group = keysByType.get(type) ?? new Map<string, string>();
+        group.set(id, key);
+        keysByType.set(type, group);
+      }
+      for (const [resourceType, group] of keysByType) {
+        const publicIds = [...group.keys()];
+        const result: Record<string, unknown> = await cloudinary.api.delete_resources(publicIds, {
+          resource_type: resourceType,
+        });
+        // Statuses are a `public_id -> "deleted" | "not_found"` map, nested
+        // under `deleted` on the current API and flat on older accounts.
+        const statuses: Record<string, unknown> =
+          (result?.deleted as Record<string, unknown> | undefined) ?? result ?? {};
+        for (const [publicId, status] of Object.entries(statuses)) {
+          const key = group.get(publicId) ?? publicId;
+          if (status === "deleted") {
+            deleted.push(key);
+          } else {
+            errors.push({ key, error: `Delete failed: ${String(status)}` });
+          }
         }
       }
 
@@ -420,26 +434,16 @@ export class CloudinaryProvider implements StorageInterface {
   async exists(key: string): Promise<ExistsResult> {
     try {
       const cloudinary = await this.getClient();
-      // Strip extension and add config folder prefix for the public_id
-      let publicId = key;
-      const dotIndex = publicId.lastIndexOf(".");
-      if (dotIndex > 0) {
-        publicId = publicId.slice(0, dotIndex);
-      }
-      if (this.config.folder) {
-        publicId = `${this.config.folder}/${publicId}`;
-      }
-
-      // Try each resource type until found
-      for (const resourceType of ["image", "video", "raw"] as const) {
-        try {
-          await cloudinary.api.resource(publicId, { resource_type: resourceType });
-          return { exists: true };
-        } catch {
-          // Try next resource type
+      for (const type of ["image", "video", "raw"] as const) {
+        for (const id of new Set([this.toPublicId(key, type), this.toPublicId(key, "raw")])) {
+          try {
+            await cloudinary.api.resource(id, { resource_type: type });
+            return { exists: true };
+          } catch (error) {
+            if ((error as { http_code?: number })?.http_code !== 404) throw error;
+          }
         }
       }
-
       return { exists: false };
     } catch (error) {
       return {
@@ -517,6 +521,20 @@ export class CloudinaryProvider implements StorageInterface {
       return `${resourceType}/${fmt}`;
     }
     return "application/octet-stream";
+  }
+
+  /**
+   * Resolve a storage key to a Cloudinary public_id for a resource type:
+   * image/video drop the extension (Cloudinary stores them formatless), `raw`
+   * keeps it. Keys returned by `upload` already carry the configured folder,
+   * so the prefix is only added when missing.
+   */
+  private toPublicId(key: string, resourceType: "image" | "video" | "raw"): string {
+    const dotIndex = key.lastIndexOf(".");
+    const id =
+      resourceType !== "raw" && dotIndex > key.lastIndexOf("/") + 1 ? key.slice(0, dotIndex) : key;
+    const { folder } = this.config;
+    return folder && !id.startsWith(`${folder}/`) ? `${folder}/${id}` : id;
   }
 
   /** Infer Cloudinary resource type from a filename or extension */

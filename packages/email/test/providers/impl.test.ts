@@ -245,6 +245,27 @@ describe("Provider Implementations", () => {
     });
   });
 
+  it("NodemailerProvider.send should reject scheduledAt instead of sending now", async () => {
+    const { NodemailerProvider } = await import("../../src/providers/nodemailer");
+    const provider = new NodemailerProvider({
+      provider: "nodemailer",
+      from: { name: "App", email: "noreply@example.com" },
+      smtp: {
+        host: "smtp.example.com",
+        port: 587,
+        secure: false,
+        auth: { user: "user@example.com", pass: "password" },
+      },
+    });
+    const result = await provider.send({
+      to: ["u@example.com"],
+      subject: "Hello",
+      html: "<p>Hi</p>",
+      scheduledAt: new Date("2030-01-01T00:00:00Z"),
+    });
+    expect(result).toEqual({ success: false, error: "Nodemailer does not support scheduled sending" });
+  });
+
   it("NodemailerProvider.send should handle SMTP error", async () => {
     vi.resetModules();
     const sendMailMock = vi.fn().mockRejectedValue(new Error("smtp failed"));

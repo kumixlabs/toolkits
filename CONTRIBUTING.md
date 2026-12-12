@@ -97,15 +97,17 @@ This project uses [Biome](https://biomejs.dev/) for linting and formatting to en
 
 ### Lint and Format
 
-Before committing, run:
+Before committing, always run:
 
 ```bash
-# Format and lint in one command
-bun run format && bun run lint:fix
+# Lint (check)
+bun run lint
 
-# Or run separately
-bun run format    # Format only
-bun run lint      # Lint only
+# Lint (auto-fix)
+bun run lint:fix
+
+# Format only
+bun run format
 ```
 
 ## Making Changes
@@ -135,13 +137,16 @@ test(utils): add SECURE capitalization tests
 
 **Types**:
 
-- `feat`: New feature (also `feature`)
+- `feat` or `feature`: New feature
 - `fix`: Bug fix
+- `perf`: Performance improvements
 - `refactor`: Code refactoring
+- `revert`: Reverting a previous commit
 - `docs`: Documentation changes
-- `build`: Build system / dependencies
+- `build`: Build system changes
 - `test`: Adding or updating tests
-- `ci`: CI configuration
+- `ci`: CI configuration changes
+- `style`: Code style changes (formatting, whitespace)
 - `chore`: Maintenance tasks
 
 ### Writing Code
@@ -213,7 +218,8 @@ Make sure:
 - [ ] Code follows the project's style guidelines
 - [ ] Type-check succeeds (`bun run types:check`)
 - [ ] Build succeeds (`bun run build`)
-- [ ] Code is properly formatted (`bun run format && bun run lint:fix`)
+- [ ] Tests pass (`bun run test`)
+- [ ] Code is properly formatted (`bun run format:check`)
 - [ ] Commit messages follow conventional commits
 - [ ] Documentation is updated (if needed)
 - [ ] No breaking changes (or clearly documented if necessary)
@@ -270,7 +276,7 @@ This project uses [Changesets](https://github.com/changesets/changesets) for ver
    bun run release
    ```
 
-   This builds and publishes all changed packages.
+   Runs `scripts/publish.sh` — publishes changed packages (idempotent; skips versions already on npm) and creates git tags. CI builds before publishing.
 
 ## Security
 

@@ -1,5 +1,11 @@
 # @kumix/utils
 
+## 0.3.1
+
+### Patch Changes
+
+- [`27cffcf`](https://github.com/kumixlabs/toolkits/commit/27cffcf2b12c5ca409c1a00a250fd739dfa225e5) Thanks [@lukmanaviccena](https://github.com/lukmanaviccena)! - Fix the declaration build of the JWT helpers by importing `jsonwebtoken` as a namespace instead of relying on its default export.
+
 ## 0.3.0
 
 ### Minor Changes

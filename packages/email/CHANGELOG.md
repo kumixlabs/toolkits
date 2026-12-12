@@ -1,5 +1,11 @@
 # @kumix/email
 
+## 0.1.4
+
+### Patch Changes
+
+- [`27cffcf`](https://github.com/kumixlabs/toolkits/commit/27cffcf2b12c5ca409c1a00a250fd739dfa225e5) Thanks [@lukmanaviccena](https://github.com/lukmanaviccena)! - Reject `scheduledAt` in the Nodemailer provider with `{ success: false }` instead of silently ignoring it and sending immediately. Use the Resend provider for scheduled sends.
+
 ## 0.1.3
 
 ### Patch Changes

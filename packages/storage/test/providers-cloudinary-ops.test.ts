@@ -36,35 +36,35 @@ describe("CloudinaryProvider delete/list/folder branches", () => {
     ["uploads/folder/photo.jpg", "uploads/folder/photo", "image"],
     ["clip.v2", "uploads/clip.v2", "video"],
     ["file.bin", "uploads/file.bin", "raw"],
-  ])("deletes only the unique match for %s", async (key,id,type) => {
+  ])("deletes only the unique match for %s", async (key, id, type) => {
     assets(type + ":" + id);
-    expect(await new CloudinaryProvider(config).delete({key})).toEqual({success:true});
-    expect(cloudinary.uploader.destroy).toHaveBeenCalledWith(id,{resource_type:type,invalidate:true});
+    expect(await new CloudinaryProvider(config).delete({ key })).toEqual({ success: true });
+    expect(cloudinary.uploader.destroy).toHaveBeenCalledWith(id, { resource_type: type, invalidate: true });
   });
 
   it.each([[], ["image:file", "video:file"]])("does not destroy missing or ambiguous keys", async (...entries) => {
     assets(...entries);
-    expect((await new CloudinaryProvider(configNoFolder).delete({key:"file"})).success).toBe(false);
+    expect((await new CloudinaryProvider(configNoFolder).delete({ key: "file" })).success).toBe(false);
     expect(cloudinary.uploader.destroy).not.toHaveBeenCalled();
   });
 
   it("does not destroy after a partial lookup fails", async () => {
     vi.mocked(cloudinary.api.resource).mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("lookup failed"));
-    expect((await new CloudinaryProvider(configNoFolder).delete({key:"file"})).error).toBe("lookup failed");
+    expect((await new CloudinaryProvider(configNoFolder).delete({ key: "file" })).error).toBe("lookup failed");
     expect(cloudinary.uploader.destroy).not.toHaveBeenCalled();
   });
 
   it("reports unsuccessful destroy", async () => {
     assets("raw:file");
-    vi.mocked(cloudinary.uploader.destroy).mockResolvedValueOnce({result:"not found"});
-    expect((await new CloudinaryProvider(configNoFolder).delete({key:"file"})).success).toBe(false);
+    vi.mocked(cloudinary.uploader.destroy).mockResolvedValueOnce({ result: "not found" });
+    expect((await new CloudinaryProvider(configNoFolder).delete({ key: "file" })).success).toBe(false);
   });
 
   function assets(...entries: string[]) {
-    (cloudinary.api.resource as any).mockImplementation(async (id:string, opts:{resource_type:string}) => { if (!entries.includes(`${opts.resource_type}:${id}`)) throw {http_code:404}; return {}; });
+    (cloudinary.api.resource as any).mockImplementation(async (id: string, opts: { resource_type: string }) => { if (!entries.includes(`${opts.resource_type}:${id}`)) throw { http_code: 404 }; return {}; });
   }
 
-  it("refuses ambiguous delete and preserves raw extensions in exists",async()=>{ assets("image:uploads/photo.v2","raw:uploads/photo.v2","raw:uploads/document.pdf"); const provider=new CloudinaryProvider(config); expect(await provider.exists("uploads/document.pdf")).toEqual({exists:true}); expect((await provider.batchDelete({keys:["photo.v2"]})).success).toBe(false); expect(cloudinary.api.delete_resources).not.toHaveBeenCalled(); });
+  it("refuses ambiguous delete and preserves raw extensions in exists", async () => { assets("image:uploads/photo.v2", "raw:uploads/photo.v2", "raw:uploads/document.pdf"); const provider = new CloudinaryProvider(config); expect(await provider.exists("uploads/document.pdf")).toEqual({ exists: true }); expect((await provider.batchDelete({ keys: ["photo.v2"] })).success).toBe(false); expect(cloudinary.api.delete_resources).not.toHaveBeenCalled(); });
 
   it.each([
     ["photo.v2.jpg", "image/jpeg", "photo.v2", "image"],

@@ -52,7 +52,7 @@
     "@types/ms": "^2.1.0",
     "@types/node": "^26.6.12",
     "bcryptjs": "^3.0.3",
-    "chrono-node": "^2.10.3",
+    "chrono-node": "^2.10.4",
     "cn": "^0.5.2",
     "consola": "^3.4.2",
     "jsdom": "^31.3.0",
